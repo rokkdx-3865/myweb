@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Orca 3D follow mouse (Three.js)</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    html,body { margin:0; height:100%; overflow:hidden; background:#001; }
+    #info {
+      position: absolute; left: 12px; top: 12px; color: #fff;
+      font-family: Arial, sans-serif; z-index:10;
+      background: rgba(0,0,0,0.3); padding:8px 10px; border-radius:6px;
+    }
+    canvas { display:block; }
+  </style>
+</head>
+<body>
+  <div id="info">Move mouse to guide the orca. Use a real orca GLB named <code>orca.glb</code> in same folder.</div>
+  <script type="module">
+    // Using modules from unpkg CDN
+    import * as THREE from 'https://unpkg.com/three@0.158.0/build/three.module.js';
+    import { OrbitControls } from 'https://unpkg.com/three@0.158.0/examples/jsm/controls/OrbitControls.js';
+    import { GLTFLoader } from 'https://unpkg.com/three@0.158.0/examples/jsm/loaders/GLTFLoader.js';
+    import { RGBELoader } from 'https://unpkg.com/three@0.158.0/examples/jsm/loaders/RGBELoader.js';
+
+    let scene, camera, renderer, clock;
+    let orca; // the loaded model
+    let mixer; // for model animation if any
+    const target = new THREE.Vector3(); // where orca should go
+    const mouse = { x: 0.5, y: 0.5 };
+
+    init();
+    animate();
+
+    function init() {
+      scene = new THREE.Scene();
+
+      camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 2000);
+      camera.position.set(0, 30, 120);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(innerWidth, innerHeight);
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      renderer.setClearColor(0x0a1a2b, 1);
+      document.body.appendChild(renderer.domElement);
+
+      // Lights
+      const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+      hemi.position.set(0, 200, 0);
+      scene.add(hemi);
+
+      const dir = new THREE.DirectionalLight(0xffffff, 1.0);
+      dir.position.set(-100, 100, 50);
+      dir.castShadow = true;
+      scene.add(dir);
+
+      // simple "water" plane for reflection illusion
+      const waterGeo = new THREE.PlaneGeometry(2000, 2000);
+      const waterMat = new THREE.MeshPhongMaterial({ color: 0x063a5b, opacity: 0.15, transparent: true });
+      const water = new THREE.Mesh(waterGeo, waterMat);
+      water.rotation.x = - Math.PI / 2;
+      water.position.y = -40;
+      scene.add(water);
+
+      // Grid/ground subtle
+      const grid = new THREE.GridHelper(500, 20, 0x00334d, 0x002233);
+      grid.position.y = -40;
+      grid.material.opacity = 0.08;
+      grid.material.transparent = true;
+      scene.add(grid);
+
+      clock = new THREE.Clock();
+
+      // Controls (optional — disabled rotate so you can view from fixed camera)
+      const controls = new OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.enablePan = false;
+      controls.maxPolarAngle = Math.PI / 2.2;
+      controls.enabled = false; // keep disabled; user uses mouse to guide orca
+
+      // Load GLTF model
+      const MODEL_URL = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Duck/glTF-Binary/Duck.glb';
+
+      // Default expects a file named "orca.glb" in same folder.
+      // For testing if you don't have an orca model, replace 'orca.glb' with:
+      // 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Models/master/2.0/Duck/glTF-Binary/Duck.glb'
+      
+      loader.load(MODEL_URL, gltf => {
+        orca = gltf.scene;
+        orca.traverse(n => { if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; } });
+
+        // scale & orient appropriately (may need tweak per model)
+        orca.scale.set(12, 12, 12);        // make big — tune for your model
+        orca.rotation.y = Math.PI;        // face forward
+        orca.position.set(0, 0, 0);
+
+        scene.add(orca);
+
+        // If model contains animations, create mixer
+        if (gltf.animations && gltf.animations.length) {
+          mixer = new THREE.AnimationMixer(orca);
+          gltf.animations.forEach(clip => {
+            const action = mixer.clipAction(clip);
+            action.play();
+          });
+        }
+      }, xhr => {
+        // progress
+        // console.log((xhr.loaded / xhr.total * 100) + '% loaded');
+      }, err => {
+        console.error('Model load error', err);
+        const el = document.getElementById('info');
+        el.innerHTML = 'Load failed. Put <code>orca.glb</code> in the folder or use a sample GLB URL in code.';
+      });
+
+      // Mouse move mapping to normalized coords
+      window.addEventListener('mousemove', (ev) => {
+        mouse.x = ev.clientX / innerWidth;
+        mouse.y = ev.clientY / innerHeight;
+      });
+
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    function onWindowResize() {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = clock.getDelta();
+
+      // Update mixer if present
+      if (mixer) mixer.update(dt);
+
+      // Guide logic: map mouse to world target in front of camera
+      // Here we compute a point in front of the camera using unproject
+      const v = new THREE.Vector3((mouse.x * 2) - 1, -(mouse.y * 2) + 1, 0.5);
+      v.unproject(camera);
+      // create direction from camera to v and set distance
+      const dir = v.sub(camera.position).normalize();
+      const distance = 80; // how far from camera the orca should aim
+      target.copy(camera.position).add(dir.multiplyScalar(distance));
+
+      // If orca loaded, smoothly move it toward target and rotate it to face direction
+      if (orca) {
+        // Compute new position (smooth lerp)
+        orca.position.lerp(target, 0.07);
+
+        // Compute orientation: face movement direction
+        const velocity = new THREE.Vector3().subVectors(target, orca.position);
+        // only consider horizontal plane for yaw
+        const yaw = Math.atan2(velocity.x, velocity.z);
+        // tilt a bit based on y difference to look up/down
+        const pitch = Math.atan2(velocity.y, Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z));
+
+        // Smoothly interpolate rotation
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitch * 0.25, yaw + Math.PI, 0, 'YXZ'));
+        orca.quaternion.slerp(q, 0.08);
+
+        // Small bobbing to simulate swimming
+        const t = clock.elapsedTime;
+        orca.position.y += Math.sin(t * 1.2) * 0.02; // subtle bob
+        // Animate tail by rotating a child bone if available (approx)
+        // If model has skeleton, better to use mixer and animation clips.
+      }
+
+      renderer.render(scene, camera);
+    }
+
+  </script>
+</body>
+</html>
